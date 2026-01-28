@@ -1,6 +1,8 @@
+import { readFileSync } from "fs";
 import { Anthropic } from "@anthropic-ai/sdk";
 import { loadSkillsFromDir, formatSkillsForPrompt, Skill } from "./skills/loader.js";
 import { executeSkillScript, readSkillReference, listSkillResources } from "./skills/executor.js";
+import { getTools, Tool, ToolResult } from "./tools/index.js";
 
 export interface MiniskillConfig {
   apiKey: string;
@@ -16,6 +18,7 @@ export interface Message {
 export class MiniskillAgent {
   private client: Anthropic;
   private skills: Skill[] = [];
+  private tools: Tool[] = [];
   private skillsDir: string;
   private model: string;
   private messages: Message[] = [];
@@ -24,6 +27,7 @@ export class MiniskillAgent {
     this.client = new Anthropic({ apiKey: config.apiKey });
     this.skillsDir = config.skillsDir || "./skills";
     this.model = config.model || "claude-sonnet-4-20250514";
+    this.tools = getTools();
   }
 
   /**
@@ -43,6 +47,13 @@ export class MiniskillAgent {
   }
 
   /**
+   * Get available tools
+   */
+  getTools(): Tool[] {
+    return this.tools;
+  }
+
+  /**
    * Read a skill file
    */
   readSkill(skillName: string): string | null {
@@ -50,7 +61,6 @@ export class MiniskillAgent {
     if (!skill) return null;
     
     try {
-      const { readFileSync } = require("fs");
       return readFileSync(skill.filePath, "utf-8");
     } catch {
       return null;
@@ -88,21 +98,92 @@ export class MiniskillAgent {
   }
 
   /**
-   * Build the system prompt with skills
+   * Build the system prompt with skills and tools
    */
   private buildSystemPrompt(): string {
+    const toolDescriptions = this.tools
+      .map((t) => `### ${t.name}\n${t.description}\nInput: ${JSON.stringify(t.inputSchema.properties)}`)
+      .join("\n\n");
+
     const basePrompt = `You are Miniskill, a helpful assistant with skill capabilities.
 
-When a user asks you to use a skill:
-1. First read the skill file using the read_skill tool
+## Tools
+
+You have access to the following tools:
+
+${toolDescriptions}
+
+When you need to call tools, use this XML format:
+<tool_calls>
+  <tool_call>
+    <tool_name>tool-name</tool_name>
+    <tool_args>{"arg1": "value1", "arg2": "value2"}</tool_args>
+  </tool_call>
+</tool_calls>
+
+## Skills
+
+Skills are modular packages that extend your capabilities. When a user asks you to use a skill:
+1. First read the skill file using the read tool to understand its capabilities
 2. Check the scripts/ directory for executable scripts
-3. Use the run_skill_script tool to execute scripts when needed
-4. Reference files in references/ when additional context is needed
+3. Use the exec tool to run scripts when needed
+4. Reference files in references/ for additional context
 
-Always explain what you're doing when using skills.`;
+${formatSkillsForPrompt(this.skills)}
 
-    const skillsPrompt = formatSkillsForPrompt(this.skills);
-    return basePrompt + skillsPrompt;
+## Important
+
+- Always read skill files before executing scripts
+- Use tools when you need to read files, fetch URLs, or run commands
+- After receiving tool results, summarize what happened for the user`;
+
+    return basePrompt;
+  }
+
+  /**
+   * Call a tool
+   */
+  async callTool(name: string, input: Record<string, unknown>): Promise<ToolResult> {
+    const tool = this.tools.find((t) => t.name === name);
+    if (!tool) {
+      return { success: false, error: `Tool "${name}" not found` };
+    }
+    return tool.func(input);
+  }
+
+  /**
+   * Extract and process tool calls from response
+   */
+  private async processToolCalls(responseText: string): Promise<string> {
+    const toolCallRegex = /<tool_calls>\s*<tool_call>\s*<tool_name>([^<]+)<\/tool_name>\s*<tool_args>([^<]*)<\/tool_args>\s*<\/tool_call>\s*<\/tool_calls>/g;
+    const matches = [...responseText.matchAll(toolCallRegex)];
+    
+    if (matches.length === 0) {
+      return responseText;
+    }
+
+    let resultText = responseText;
+    
+    for (const match of matches) {
+      const toolName = match[1].trim();
+      const argsStr = match[2].trim();
+      
+      try {
+        const args = argsStr ? JSON.parse(argsStr) : {};
+        const result = await this.callTool(toolName, args);
+        
+        const resultBlock = `<tool_result tool_name="${toolName}">\n${result.success ? result.content : `Error: ${result.error}`}\n</tool_result>`;
+        
+        // Replace the tool_call block with result
+        resultText = resultText.replace(match[0], `\n${resultBlock}\n`);
+      } catch (e) {
+        const error = e instanceof Error ? e.message : "Unknown error";
+        const errorBlock = `<tool_result tool_name="${toolName}">\nError: ${error}\n</tool_result>`;
+        resultText = resultText.replace(match[0], `\n${errorBlock}\n`);
+      }
+    }
+    
+    return resultText;
   }
 
   /**
@@ -124,9 +205,12 @@ Always explain what you're doing when using skills.`;
         })),
       });
 
-      const assistantMessage = response.content[0]?.type === "text" 
+      let assistantMessage = response.content[0]?.type === "text" 
         ? response.content[0].text 
         : "No response";
+
+      // Process tool calls (single pass for simplicity)
+      assistantMessage = await this.processToolCalls(assistantMessage);
 
       this.messages.push({ role: "assistant", content: assistantMessage });
       return assistantMessage;

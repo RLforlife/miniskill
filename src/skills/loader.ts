@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from "fs";
-import { dirname, join } from "path";
-import { parse } from "yaml";
+import { readFileSync, writeFileSync, statSync, readdirSync, mkdirSync, existsSync } from "fs";
+import { join, dirname } from "path";
 
 export interface Skill {
   name: string;
@@ -9,11 +8,6 @@ export interface Skill {
   baseDir: string;
   source: string;
   metadata?: Record<string, unknown>;
-}
-
-export interface SkillEntry {
-  skill: Skill;
-  frontmatter: Record<string, unknown>;
 }
 
 /**
@@ -26,7 +20,28 @@ function parseFrontmatter(content: string): { frontmatter: Record<string, unknow
   }
   const [, frontmatterStr, body] = match;
   try {
-    const frontmatter = parse(frontmatterStr) as Record<string, unknown>;
+    // Simple YAML parser for frontmatter
+    const frontmatter: Record<string, unknown> = {};
+    const lines = frontmatterStr.split("\n");
+    let currentKey = "";
+    
+    for (const line of lines) {
+      const keyMatch = line.match(/^(\w+):\s*(.*)$/);
+      if (keyMatch) {
+        currentKey = keyMatch[1];
+        const value = keyMatch[2].trim();
+        if (value) {
+          frontmatter[currentKey] = value.replace(/^["']|["']$/g, "");
+        }
+      } else if (currentKey && line.trim()) {
+        const existing = frontmatter[currentKey];
+        if (Array.isArray(existing)) {
+          existing.push(line.trim().replace(/^["']|["']$/g, ""));
+        } else if (typeof existing === "string" && existing) {
+          frontmatter[currentKey] = [existing, line.trim().replace(/^["']|["']$/g, "")];
+        }
+      }
+    }
     return { frontmatter, body };
   } catch {
     return { frontmatter: {}, body };
@@ -81,7 +96,6 @@ export function loadSkillsFromDir(dir: string, source: string = "local"): { skil
   }
   
   function scan(directory: string) {
-    const { readdirSync, statSync } = require("fs");
     const entries = readdirSync(directory, { withFileTypes: true });
     
     for (const entry of entries) {

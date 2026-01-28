@@ -7,6 +7,7 @@ A minimal agent that can load and call skills, inspired by Clawdbot's skill syst
 - **Skill Loading**: Load skills from a local directory
 - **Skill Format**: Follows the Agent Skills specification with YAML frontmatter
 - **Script Execution**: Execute skill scripts directly
+- **Tool Support**: Built-in tools (read, write, exec, web_fetch, ls, exists)
 - **LLM Integration**: Built-in Anthropic Claude integration
 - **CLI Interface**: Interactive chat and command-line tools
 
@@ -60,6 +61,19 @@ npm start run hello-world greet.sh "Your Name"
 npm start info hello-world
 ```
 
+## Available Tools
+
+The agent has access to the following tools:
+
+| Tool | Description |
+|------|-------------|
+| `read` | Read file contents (supports limit/offset) |
+| `write` | Create or overwrite files |
+| `exec` | Execute shell commands |
+| `web_fetch` | Fetch and extract readable content from URLs |
+| `ls` | List directory contents |
+| `exists` | Check if file/directory exists |
+
 ## Creating Skills
 
 Skills are directories containing a `SKILL.md` file:
@@ -95,7 +109,7 @@ Instructions for using the skill...
 ## API Usage
 
 ```typescript
-import { MiniskillAgent } from "miniskill";
+import { MiniskillAgent, getTools } from "miniskill";
 
 const agent = new MiniskillAgent({
   apiKey: process.env.ANTHROPIC_API_KEY!,
@@ -105,12 +119,24 @@ const agent = new MiniskillAgent({
 // Load skills
 agent.loadSkills();
 
-// Chat
-const response = await agent.chat("Use the hello-world skill to greet me");
+// Get available tools
+const tools = agent.getTools();
+
+// Chat with tool support
+const response = await agent.chat("Read the hello-world skill and run its greet script");
 
 // Execute scripts
 await agent.runSkillScript("hello-world", "greet.sh", ["Alice"]);
+
+// Call tools directly
+const result = await agent.callTool("read", { path: "./skills/hello-world/SKILL.md" });
 ```
+
+## Example Skill
+
+See `skills/hello-world/` for a complete example skill with:
+- SKILL.md with documentation
+- scripts/greet.sh executable script
 
 ## Inspired by
 
